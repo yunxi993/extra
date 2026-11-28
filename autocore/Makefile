@@ -1,18 +1,20 @@
-# SPDX-License-Identifier: GPL-2.0-only
 #
-# Copyright (C) 2020 Lean <coolsnowwolf@gmail.com>
-# Copyright (C) 2021-2023 ImmortalWrt.org
+# Copyright (C) 2016-2026 GitHub 
+#
+# This is free software, licensed under the GNU General Public License v3.
+# See /LICENSE for more information.
+#
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=autocore
 PKG_FLAGS:=nonshared
-PKG_VERSION:=1.0.2
+PKG_VERSION:=1.0
 PKG_RELEASE:=1
+PKG_LICENSE:=GPLv3
+PKG_LICENSE_FILES:=LICENSE
 
 PKG_CONFIG_DEPENDS:= \
-	CONFIG_TARGET_bcm27xx \
-	CONFIG_TARGET_bcm53xx \
 	CONFIG_TARGET_x86
 
 include $(INCLUDE_DIR)/package.mk
@@ -20,9 +22,7 @@ include $(INCLUDE_DIR)/target.mk
 
 define Package/autocore
   TITLE:=auto core loadbalance script.
-  DEPENDS:=@(aarch64||arm||i386||i686||x86_64) \
-    +TARGET_bcm27xx:bcm27xx-utils \
-    +TARGET_bcm53xx:nvram \
+  DEPENDS:=@(x86_64) \
     +TARGET_x86:ethtool \
     +TARGET_x86:lm-sensors
 endef

@@ -2,6 +2,10 @@
 
 START=99
 
+boot() {
+    start
+}
+
 start() {
     local mem_kb t_max
     mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
@@ -26,41 +30,46 @@ start() {
         sysctl -qw net.ipv4.tcp_collapse_max_bytes=4194304
         sysctl -qw net.core.default_qdisc=fq
 
-    local uci_changed=0
-    local nic_path nic uci_name f
-    for nic_path in /sys/class/net/*; do
-        nic=$(basename "$nic_path")
-
-        [ -d "$nic_path/device" ] || continue
-        [ "$(cat "$nic_path/type" 2>/dev/null)" = "1" ] || continue
-
-        uci_name=$(echo "$nic" | sed 's/[^a-zA-Z0-9_]/_/g; s/^[0-9]/_&/')
-
-        if ! uci -q get "network.$uci_name" >/dev/null; then
-            uci set "network.$uci_name=device"
-            uci set "network.$uci_name.name=$nic"
-            uci_changed=1
-        fi
-
-        if [ "$(uci -q get "network.$uci_name.gro")" != "1" ]; then
-            uci set "network.$uci_name.gro=1"
-            uci_changed=1
-        fi
-
-        ethtool -K "$nic" rx-checksum on 2>/dev/null || true
-        ethtool -K "$nic" tx-checksum-ip-generic on 2>/dev/null || {
-            ethtool -K "$nic" tx-checksum-ipv4 on 2>/dev/null || true
-            ethtool -K "$nic" tx-checksum-ipv6 on 2>/dev/null || true
+    (
+        wait_carrier() {
+            _i=0
+            while [ "$(cat "$1" 2>/dev/null)" != "1" ]; do
+                [ "$_i" -ge "$2" ] && return 1
+                sleep 1
+                _i=$((_i + 1))
+            done
+            return 0
         }
-        for f in gro sg tso tx-scatter-gather; do
-            ethtool -K "$nic" "$f" on 2>/dev/null || true
-        done
-    done
 
-    if [ "$uci_changed" -eq 1 ]; then
-        uci commit network
-        ubus call network reload
-    fi
+        nics=""
+        for nic_path in /sys/class/net/*; do
+            nic=$(basename "$nic_path")
+
+            [ -d "$nic_path/device" ] || continue
+            [ -e "$nic_path/phy80211" ] && continue
+            [ "$(cat "$nic_path/type" 2>/dev/null)" = "1" ] || continue
+            nics="$nics $nic"
+
+            ethtool -K "$nic" rx-checksum on 2>/dev/null || true
+            ethtool -K "$nic" tx-checksum-ip-generic on 2>/dev/null || {
+                ethtool -K "$nic" tx-checksum-ipv4 on 2>/dev/null || true
+                ethtool -K "$nic" tx-checksum-ipv6 on 2>/dev/null || true
+            }
+            for f in gro sg tso tx-scatter-gather; do
+                ethtool -K "$nic" "$f" on 2>/dev/null || true
+            done
+        done
+
+        for nic in $nics; do
+            (
+                wait_carrier "/sys/class/net/$nic/carrier" 30 || exit 0
+                speed=$(cat "/sys/class/net/$nic/speed" 2>/dev/null)
+                if [ "$speed" -gt 0 ] 2>/dev/null && [ "$speed" -lt 1000 ] 2>/dev/null; then
+                    ethtool -r "$nic" 2>/dev/null || true
+                fi
+            ) &
+        done
+    ) </dev/null >/dev/null 2>&1 &
 
     local pstate_file="/sys/devices/system/cpu/intel_pstate/status"
     local cpu
@@ -71,6 +80,11 @@ start() {
             [ -f "$cpu/energy_performance_preference" ] && echo "balance_performance" > "$cpu/energy_performance_preference" 2>/dev/null
         done
     fi
+
+    local u
+    for u in /sys/class/net/*/uevent; do
+        echo add > "$u" 2>/dev/null
+    done
 
 [ "$ACTION" = "add" ] || exit 0
 [ -z "$DEVICENAME" ] && exit 0
