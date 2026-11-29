@@ -25,14 +25,14 @@ uci set dropbear.@dropbear[0].Interface='lan'
 uci commit dropbear
 
 #Firewall
-uci set firewall.@defaults[0].input='ACCEPT'
-uci del firewall.@defaults[0].syn_flood
-uci set firewall.@defaults[0].synflood_protect='0'
+#uci set firewall.@defaults[0].input='ACCEPT'
+#uci del firewall.@defaults[0].syn_flood
+#uci set firewall.@defaults[0].synflood_protect='0'
 #uci del firewall.@defaults[0].synflood_protect
-uci set firewall.@defaults[0].flow_offloading='1'
+#uci set firewall.@defaults[0].flow_offloading='1'
 #uci del firewall.@defaults[0].flow_offloading_hw
-uci del firewall.@defaults[0].fullcone6
-uci commit firewall
+#uci del firewall.@defaults[0].fullcone6
+#uci commit firewall
 
 #Enable Packet Steering
 uci del network.@globals[0].ula_prefix
@@ -67,7 +67,7 @@ uci set dhcp.@dnsmasq[0].dnsseccheckunsigned='0'
 uci set dhcp.lan.force='1'
 uci del dhcp.lan.dhcpv6
 uci set dhcp.lan.dns_service='0'
-uci set dhcp.lan.ra_default='2'
+#uci set dhcp.lan.ra_default='2'
 uci del dhcp.lan.ra_flags
 uci add_list dhcp.lan.ra_flags='none'
 uci commit dhcp
