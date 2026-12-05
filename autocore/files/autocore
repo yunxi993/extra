@@ -37,6 +37,9 @@ start() {
         sysctl -qw net.ipv4.tcp_collapse_max_bytes=4194304
     fi
 
+    [ -d /sys/class/net/br-lan ] && \
+        sysctl -qw net.ipv4.conf.br-lan.proxy_arp=1
+
     sysctl -qw net.core.default_qdisc=fq
 
     # Ethernet Ring Buffer and Offload settings
