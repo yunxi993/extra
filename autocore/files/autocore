@@ -58,6 +58,11 @@ start() {
             for f in rx tx gro sg tso; do
                 ethtool -K "$nic" "$f" on 2>/dev/null || :
             done
+
+            # Disable network offloading
+            for f in rx-gro-list; do
+                ethtool -K "$nic" "$f" off 2>/dev/null || :
+            done
         done
     fi
 
