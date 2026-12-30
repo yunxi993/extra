@@ -102,6 +102,7 @@ func (d *daemon) packet(s segment) {
 			return
 		}
 		if a == nil {
+			delete(d.flowSamples, s.port)
 			kind := ordinary
 			if s.port >= lowPort {
 				kind = business
@@ -126,7 +127,12 @@ func (d *daemon) packet(s segment) {
 		}
 		d.mark(s.port, s.at.Unix()+cooldown)
 		a.syn = s
-	} else if a != nil && !a.syn.at.IsZero() && s.seq == a.syn.seq {
+	} else if a != nil && !a.syn.at.IsZero() {
+		// ACK - 1 normally equals the SYN sequence. Both SYN-ACK and RST-ACK
+		// can acknowledge all SYN data (RFC 7413 §4.2.2, RFC 9293 §3.10.7.1).
+		if s.seq != a.syn.seq && s.seq != a.syn.seq+uint32(a.syn.data) {
+			return
+		}
 		if a.ms > 0 || a.done && a.err != nil {
 			return
 		}
@@ -163,6 +169,16 @@ func (d *daemon) finish(now time.Time) error {
 			continue
 		}
 		delete(d.pending, port)
+		if !probe && a.success && !a.syn.at.IsZero() && a.syn.at.Unix() > d.window.clearedAt {
+			if d.flowSamples == nil {
+				d.flowSamples = make(map[int]liveConnection)
+			}
+			sample := liveConnection{At: a.syn.at.Unix(), Retransmit: a.repeated}
+			if !a.repeated && a.ms > 0 {
+				sample.RTT = round(a.ms)
+			}
+			d.flowSamples[port] = sample
+		}
 		samples := []*sample{d.totals[a.Kind]}
 		if probe {
 			if d.studying && !d.excluded.has(port) {

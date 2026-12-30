@@ -40,6 +40,8 @@ type daemon struct {
 	cold, active           bool
 	last                   counters
 	conflicts, established int
+	connections            []liveConnection
+	flowSamples            map[int]liveConnection
 	pause                  string
 	startup                int64
 	waitingStart           bool
@@ -148,6 +150,7 @@ func (d *daemon) status(now int64) map[string]any {
 		"state": state, "mode": d.cfg.mode, "strategy": d.cfg.strategy, "method": method, "candidates": len(d.rank.waiting), "reason": reason, "pause": d.pause,
 		"wan": d.cfg.wan, "device": d.cfg.device, "address": d.link.ip, "target": d.cfg.address, "port": d.cfg.port,
 		"stock": d.stock.Target, "restored": d.restored, "available": available, "spare": spare, "cooling": cooling,
+		"contiguous": d.contiguous(), "recovered": d.last.recovered(),
 		"busy": len(d.busy), "established": d.established, "new_60s": minute, "conflicts": d.conflicts,
 		"fallback_empty": d.last.Empty, "fallback_inactive": d.last.Inactive, "non_initial": d.last.NonInitial,
 		"ordinary": d.last.Inactive + d.last.Empty, "probe_nat": d.last.Probe, "issued": d.last.Attempt - d.last.Empty,
@@ -174,7 +177,7 @@ func (d *daemon) status(now int64) map[string]any {
 
 func (d *daemon) update(now int64, m mapping, count counters, guard string) (string, error) {
 	if count.Empty < d.last.Empty || count.Inactive < d.last.Inactive || count.Attempt < d.last.Attempt ||
-		count.Probe < d.last.Probe || count.NonInitial < d.last.NonInitial {
+		count.Retry < d.last.Retry || count.Probe < d.last.Probe || count.NonInitial < d.last.NonInitial {
 		return "", fmt.Errorf("counters reset")
 	}
 	if err := d.reconcile(now, m.busy, count.Cursor); err != nil {
@@ -361,7 +364,7 @@ func (e *engine) settle(ds []*daemon) bool {
 	final, err := readCounters()
 	for _, d := range ds {
 		c, ok := final[d.id]
-		if err != nil || !ok || c.Attempt < d.last.Attempt || c.Empty < d.last.Empty || c.Inactive < d.last.Inactive {
+		if err != nil || !ok || c.Attempt < d.last.Attempt || c.Retry < d.last.Retry || c.Empty < d.last.Empty || c.Inactive < d.last.Inactive {
 			complete = false
 			e.history.targetEvent(now, d, "incomplete_accounting", "counters")
 			continue
@@ -588,7 +591,6 @@ func (e *engine) tick(now int64) error {
 	if incoming != nil {
 		incoming.verifyFrozen()
 		e.system.throttle, e.system.warnings = incoming.Throttle, incoming.Warnings
-		e.system.Reduced = incoming.Throttle != 0
 	}
 	if err := e.sync(now); err != nil {
 		return err
@@ -627,6 +629,7 @@ func (e *engine) tick(now int64) error {
 		if !ok {
 			return fmt.Errorf("%s: missing counters", d.id)
 		}
+		d.syncConnections(ct[d])
 		var b string
 		if incoming != nil {
 			if saved, ok := incoming.Targets[d.id]; ok {
@@ -652,8 +655,9 @@ func (e *engine) tick(now int64) error {
 	for _, d := range e.targets {
 		data[d.id] = d.status(now)
 	}
-	// Publish the lower limit in the same tick as the last activation.
+	// Report the effective rate in the same tick as the last activation.
 	e.system.warming = e.warming()
+	e.system.updateReduced()
 	e.limit(e.system.rate(), guard)
 	e.history.advance(now, e.targets, false)
 	e.history.sample(now, e)
@@ -680,13 +684,19 @@ func (e *engine) tick(now int64) error {
 	return os.Rename(path+".new", path)
 }
 
+func (e *engine) setConfig(cfg *serviceConfig, hash string) {
+	e.config, e.configHash = cfg.targets, hash
+	e.system.HighPerformance = cfg.highPerformance
+}
+
 func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeState, resultErr error) {
 	cfg, hash, err := loadedConfig()
 	if err != nil {
 		return nil, err
 	}
 	started := time.Now()
-	e := engine{incoming: incoming, config: cfg, configHash: hash, started: started.Unix(), captures: map[string]*observer{}, packets: make(chan segment, 512), failed: make(chan *observer, 4)}
+	e := engine{incoming: incoming, started: started.Unix(), captures: map[string]*observer{}, packets: make(chan segment, 512), failed: make(chan *observer, 4)}
+	e.setConfig(cfg, hash)
 	e.results = make(chan result, 8)
 	if zone, err := command("", "date", "+%z"); err == nil {
 		if local, err := time.Parse("-0700", strings.TrimSpace(zone)); err == nil {
@@ -697,7 +707,8 @@ func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeS
 	e.history.startWriter()
 	defer e.history.stopWriter()
 	e.history.open(e.started, historyDir, stateDir+"/history")
-	_, err = readCounters()
+	// Older tables lack the retry counter but still require a cold-start fence.
+	_, err = command("", "nft", "-nt", "list", "table", "ip", "ecmp_optimizer")
 	e.restoring = err == nil || hadMarker
 	normalStop := false
 	sig := make(chan os.Signal, 4)
@@ -766,7 +777,7 @@ func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeS
 				log.Print(err)
 				continue
 			}
-			e.config, e.configHash = cfg, hash
+			e.setConfig(cfg, hash)
 			e.history.add(time.Now().Unix(), "", "reload", "")
 			if err = e.tick(time.Now().Unix()); err != nil {
 				return nil, err
@@ -806,6 +817,20 @@ func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeS
 	}
 }
 
+// Keep the last daemon error across syslog rotation. A subsequent lock
+// failure must not overwrite the error that caused the original exit.
+func daemonFatal(file string, cause any) {
+	if len(os.Args) == 1 && privateState(stateDir) {
+		const limit = 2048
+		message := time.Now().Format(time.RFC3339) + " " + fmt.Sprint(cause)
+		if len(message) >= limit {
+			message = message[:limit-4] + "..."
+		}
+		_ = writeRuntime(stateDir+"/"+file, []byte(message+"\n"))
+	}
+	log.Fatal(cause)
+}
+
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "prepare-upgrade" {
 		if err := prepareUpgrade(os.Args[2]); err != nil {
@@ -825,11 +850,11 @@ func main() {
 	}
 	lock, err := os.OpenFile(stateDir+"/lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		log.Fatal(err)
+		daemonFatal("last_start_error", err)
 	}
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		log.Fatal("stop the running optimizer first")
+		daemonFatal("last_start_error", "stop the running optimizer first")
 	}
 	if len(os.Args) == 2 && os.Args[1] == "withdraw" {
 		if err = nft("delete table " + table + "\n"); err != nil {
@@ -840,11 +865,11 @@ func main() {
 	_, fenceErr := os.Stat(stateDir + "/started")
 	key, incoming, err := nextUpgrade(stateDir)
 	if err != nil {
-		log.Fatal(err)
+		daemonFatal("last_start_error", err)
 	}
 	outgoing, err := run(key, incoming, fenceErr == nil)
 	if err != nil {
-		log.Fatal(err)
+		daemonFatal("last_error", err)
 	}
 	persistUpgrade(key, outgoing)
 }

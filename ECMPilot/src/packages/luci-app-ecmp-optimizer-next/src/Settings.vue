@@ -8,7 +8,7 @@ import { excludeError, dnsLocked, command, canCommand, saveDraft, openVersions }
 
 const icons = [Settings2, RadioTower, Network, ShieldCheck, Database, Wrench]
 const anchor = stats.anchor
-const sectionKeys = { 0: ['service', 'stock', 'dns', ...Object.keys(anchor.limits)], 2: ['exclude'] }
+const sectionKeys = { 0: ['service', 'high_performance', 'stock', 'dns', ...Object.keys(anchor.limits)], 2: ['exclude'] }
 const changed = (i) => sectionKeys[i]?.some((key) => s.conf[key] !== s.settings[key])
 const opts = computed(() => settingsNames.map((name, i) => ({
   label: name + (changed(i) ? ' •' : ''),
@@ -17,6 +17,7 @@ const opts = computed(() => settingsNames.map((name, i) => ({
   icon: () => h(icons[i], { size: 17 }),
 })))
 const snap = computed(() => s.snapshot || {})
+const updateLabel = computed(() => snap.value.auto_update ? tr('关闭更新', 'Disable auto-update') : tr('自动更新', 'Enable auto-update'))
 const info = computed(() => {
   const { policy = {}, core, api, compatible } = snap.value
   return [
@@ -32,11 +33,10 @@ const info = computed(() => {
     widgets.policy(policy.storage),
     [
       [tr('核心服务', 'Core service'), statusText.value],
-      [tr('核心版本', 'Core version'), core || '—'],
+      [tr('已装核心', 'Installed core'), core || '—'],
       [tr('协议版本', 'API version'), num(api)],
       [tr('兼容状态', 'Compatibility'), compatible && api === 1 ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
-      [tr('安装来源', 'Source'), tr('本地安装包', 'Local package')],
-      [tr('外部通知', 'Notifications'), tr('未接入', 'Not connected')],
+      [tr('自动更新', 'Auto-update'), snap.value.auto_update == null ? '—' : snap.value.auto_update ? tr('已开启', 'On') : tr('已关闭', 'Off')],
     ],
   ][s.sub] || []
 })
@@ -98,6 +98,10 @@ function revert() {
             <Pick v-model="s.conf.service" :label="tr('核心服务', 'Core service')" :disabled="locked" :options="[tr('启用', 'Enabled'), tr('停用', 'Disabled')]" />
           </n-form-item>
           <n-form-item>
+            <template #label>{{ tr('高性能模式', 'High performance') }} <HelpButton topic="high_performance" :label="tr('高性能模式', 'High performance')" /></template>
+            <Pick v-model="s.conf.high_performance" index :label="tr('高性能模式', 'High performance')" :disabled="locked" :options="[tr('停用', 'Disabled'), tr('启用', 'Enabled')]" />
+          </n-form-item>
+          <n-form-item>
             <template #label>{{ tr('默认库存下限', 'Default pool floor') }} <HelpButton topic="floor" :label="tr('默认库存下限', 'Default pool floor')" /></template>
             <Pick v-model="s.conf.stock" :label="tr('默认库存下限', 'Default pool floor')" :disabled="locked" :options="['32', '64', '128']" />
           </n-form-item>
@@ -135,6 +139,9 @@ function revert() {
         </div>
         <Storage v-if="s.sub === 4" />
         <template v-if="s.sub === 5">
+          <n-button v-if="snap.auto_update != null" :disabled="locked" @click="command(updateLabel)">
+            {{ updateLabel }}
+          </n-button>
           <n-button :disabled="locked" @click="openVersions">{{ tr('历史配置', 'Saved versions') }}</n-button>
           <n-divider />
           <b class="bad">{{ tr('服务操作', 'Service actions') }}</b>

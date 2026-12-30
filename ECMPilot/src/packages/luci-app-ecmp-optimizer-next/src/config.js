@@ -63,7 +63,7 @@ function portError(input, preferred, minimum = 1) {
 const fieldLabels = {
   name: tr('标识', 'ID'), label: tr('目标名称', 'Target name'), enabled: tr('启用', 'Enabled'), mode: tr('运行方式', 'Mode'), domain: tr('域名', 'Domain'), address: tr('目标地址', 'Endpoint'),
   port: tr('目标端口', 'Remote port'), wan: tr('线路', 'WAN'), device: tr('设备', 'Device'), strategy: tr('筛选策略', 'Selection'), stock: tr('库存下限', 'Pool floor'), dns: tr('地址策略', 'DNS policy'),
-  dns_interval: tr('检查间隔', 'Interval'), region: tr('地区', 'Region'), tags: tr('标签', 'Tags'), note: tr('备注', 'Notes'), exclude_ports: tr('普通端口排除', 'Excluded ordinary ports'),
+  high_performance: tr('高性能模式', 'High performance'), dns_interval: tr('检查间隔', 'Interval'), region: tr('地区', 'Region'), tags: tr('标签', 'Tags'), note: tr('备注', 'Notes'), exclude_ports: tr('普通端口排除', 'Excluded ordinary ports'),
   exclude_preferred_ports: tr('优选端口排除', 'Excluded preferred ports'), add: tr('新增', 'Add'), delete: tr('删除', 'Delete'),
 }
 const modeLabels = { live: tr('优选', 'Live'), observe: tr('观察', 'Observe'), pilot: tr('受控验证', 'Pilot') }
@@ -150,6 +150,7 @@ export const lineOptions = computed(() => {
 
 function mainView(main) {
   return {
+    high_performance: +!!main.high_performance,
     service: main.enabled ? tr('启用', 'Enabled') : tr('停用', 'Disabled'),
     stock: String(main.stock ?? ''),
     dns: String(main.dns_interval ?? ''),
@@ -161,6 +162,7 @@ function mainView(main) {
 
 function rawMain(view) {
   return {
+    high_performance: !!view.high_performance,
     enabled: view.service === tr('启用', 'Enabled'),
     stock: +view.stock,
     dns_interval: +view.dns,
@@ -598,7 +600,8 @@ function reportError(error) {
 
 // Keep write actions serialized across preview, confirmation and the forced readback.
 async function invoke(method, data) {
-  if (!guard(method === 'command' ? 'commands' : 'manage')) return
+  const service = method === 'command' && !data.action.startsWith('updates_')
+  if (!guard(service ? 'commands' : 'manage')) return
   s.busy = true
   applying = method === 'apply'
   try {
@@ -727,8 +730,14 @@ export async function restoreVersion(row) {
 }
 
 const checkLabel = tr('映射自检', 'Check mapping')
-const commandCodes = { [checkLabel]: 'anchor_check', [tr('复测', 'Retest')]: 'recheck', [tr('重新学习', 'Relearn')]: 'relearn', [tr('重启', 'Restart')]: 'restart', [tr('清空历史', 'Clear history')]: 'clear' }
+const updatesOn = tr('自动更新', 'Enable auto-update')
+const updatesOff = tr('关闭更新', 'Disable auto-update')
+const commandCodes = {
+  [updatesOn]: 'updates_on', [updatesOff]: 'updates_off',
+  [checkLabel]: 'anchor_check', [tr('复测', 'Retest')]: 'recheck', [tr('重新学习', 'Relearn')]: 'relearn', [tr('重启', 'Restart')]: 'restart', [tr('清空历史', 'Clear history')]: 'clear' }
 const explanations = {
+  [updatesOn]: tr('每日凌晨四点检查并安装官网正式版。更新期间服务可能重启，面板可能需要重新登录。', 'Check and install stable releases from the official site daily at 04:00. Updates may restart the service and sign you out.'),
+  [updatesOff]: tr('停止定时更新，正在安装的版本将继续完成。', 'Stop scheduled updates. An installation in progress will finish.'),
   [checkLabel]: tr('将通过已生效的检测端点验证端口映射，结果稍后显示。', 'Check mapping across the two applied echo endpoints. Results will appear shortly.'),
   [tr('复测', 'Retest')]: tr('将立即安排复测，并遵循当前的探测速率限制。', 'Retest within the current probe budget.'),
   [tr('重新学习', 'Relearn')]: tr('清除学习结果，重新探索。', 'Clear learned results and restart discovery.'),
@@ -741,6 +750,8 @@ const explanations = {
 }
 
 export function canCommand(id, label) {
+  if (label === updatesOn || label === updatesOff)
+    return id == null && can() && s.snapshot.auto_update === (label === updatesOff)
   if (!can('commands')) return false
   if (id == null) return label !== checkLabel
   const live = s.snapshot.status?.targets?.[id]
@@ -764,8 +775,8 @@ export function command(label, id, port) {
   const row = s.saved.find((t) => t.id === id)
   if ((label === checkLabel || label === tr('重新学习', 'Relearn') || label === tr('复测', 'Retest')) !== !!row) return
   action.value = {
-    label, explanation: explanations[label], name: row?.name || tr('全部目标', 'All targets'), id, port,
-    identity: commandIdentity(id), revision: baseRevision, final: label === checkLabel || label === tr('复测', 'Retest'),
+    label, explanation: explanations[label], name: commandCodes[label].startsWith('updates_') ? 'ECMPilot' : row?.name || tr('全部目标', 'All targets'), id, port,
+    identity: commandIdentity(id), revision: baseRevision, final: commandCodes[label].startsWith('updates_') || label === checkLabel || label === tr('复测', 'Retest'),
   }
   s.modal = tr('确认操作', 'Confirm action')
 }
